@@ -265,8 +265,14 @@
                       <div style={{fontWeight:700}} className={t.type==="debit"?"red":"green"}>
                         {t.type==="debit"?"-":"+"}{fmtMoney(t.amount)}
                       </div>
-                      <button title="Apagar" className="muted" style="background:none;border:none;cursor:pointer"
-                        onClick={()=> deleteTxn(t.id)}>Apagar</button>
+                      <button
+                        title="Apagar"
+                        className="muted"
+                        style={{ background: "none", border: "none", cursor: "pointer" }}
+                        onClick={() => deleteTxn(t.id)}
+                        >
+                          Apagar
+                      </button>
                     </li>
                   ))}
                 </ul>
