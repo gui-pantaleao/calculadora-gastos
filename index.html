@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <title>Calculadora de Gastos do Cartão</title>
+    <meta name="theme-color" content="#111827"/>
+    <style>
+      /* estilos básicos só para deixar bonito sem Tailwind */
+      body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Helvetica,Arial,sans-serif;background:#f5f5f5;color:#111827}
+      .container{max-width:960px;margin:0 auto;padding:24px}
+      .card{background:#fff;border-radius:16px;box-shadow:0 6px 20px rgba(0,0,0,.06);padding:16px}
+      .grid{display:grid;gap:16px}
+      @media(min-width:900px){.grid-3{grid-template-columns:repeat(3,1fr)}.grid-2{grid-template-columns:2fr 1fr}}
+      .btn{background:#111827;color:#fff;border:none;border-radius:12px;padding:10px 14px;cursor:pointer}
+      .btn:hover{background:#1f2937}
+      .btn-sec{background:#059669}
+      .btn-sec:hover{background:#047857}
+      input[type="text"],input[type="number"]{border:1px solid #e5e7eb;border-radius:10px;padding:10px}
+      .muted{color:#6b7280;font-size:12px}
+      .title{font-weight:700;font-size:22px}
+      .big{font-weight:700;font-size:28px}
+      .green{color:#047857}.red{color:#dc2626}
+      .row{display:flex;gap:8px;align-items:center}
+      .between{display:flex;align-items:center;justify-content:space-between}
+      ul{list-style:none;margin:0;padding:0}
+      li{border-top:1px solid #eee;padding:12px 8px;display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+      code{background:#f3f4f6;padding:2px 6px;border-radius:6px}
+      label{font-size:14px}
+    </style>
+    <!-- React via CDN (sem instalar nada) -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const {useState, useEffect, useMemo} = React;
+
+      // utils
+      const LS_KEY = "card-spend-app:cdn-v1";
+      const dayMs = 86400000;
+
+      const startOfDayWithHour = (date, hour) => {
+        const d = new Date(date);
+        d.setHours(hour,0,0,0);
+        return d;
+      };
+      const monthKey = (date) => {
+        const d = new Date(date);
+        return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0");
+      };
+      const fmtMoney = (n) => (n||0).toLocaleString(undefined,{style:"currency",currency:"BRL"});
+      const fmtDT = (ts) => new Date(ts).toLocaleString();
+      const uid = ()=> Math.random().toString(36).slice(2)+Date.now().toString(36);
+
+      const computeBalance = (txs)=> txs.reduce((a,t)=> a + (t.type==="credit"? t.amount : -t.amount), 0);
+
+      function App(){
+        const [state, setState] = useState(()=>{
+          try{
+            const raw = localStorage.getItem(LS_KEY);
+            return raw ? JSON.parse(raw) : {
+              settings: { dailyAllowance: 100, creditHour: 8, resetMonthly: true },
+              transactions: [],
+              lastCreditIndex: null,
+              lastResetMonthKey: null,
+            };
+          }catch{ return { settings:{dailyAllowance:100,creditHour:8,resetMonthly:true}, transactions:[], lastCreditIndex:null, lastResetMonthKey:null }; }
+        });
+
+        const balance = useMemo(()=> computeBalance(state.transactions), [state.transactions]);
+
+        const creditIndexAt = (date=new Date(), creditHour=state.settings.creditHour)=>{
+          const d = new Date(date);
+          const reset = startOfDayWithHour(d, creditHour);
+          if (d < reset) {
+            const prev = new Date(reset); prev.setDate(prev.getDate()-1);
+            return Math.floor(prev.getTime()/dayMs);
+          }
+          return Math.floor(reset.getTime()/dayMs);
+        };
+
+        // inicialização: reset mensal + créditos diários pendentes
+        useEffect(()=>{
+          const now = new Date();
+          const currentMonth = monthKey(now);
+
+          setState((s)=>{
+            let next = {...s};
+            if (next.lastCreditIndex==null) next.lastCreditIndex = creditIndexAt(now, next.settings.creditHour);
+            if (next.lastResetMonthKey==null) next.lastResetMonthKey = currentMonth;
+
+            // reset mensal
+            if (next.settings.resetMonthly && next.lastResetMonthKey !== currentMonth){
+              const curBal = computeBalance(next.transactions);
+              if (curBal !== 0){
+                const resetTs = startOfDayWithHour(new Date(now.getFullYear(), now.getMonth(), 1), next.settings.creditHour).getTime();
+                const t = curBal>0
+                  ? {id:uid(), type:"debit", amount:curBal, description:"Reset mensal: zerar saldo", timestamp: resetTs}
+                  : {id:uid(), type:"credit", amount:-curBal, description:"Reset mensal: zerar saldo", timestamp: resetTs};
+                next.transactions = [t, ...next.transactions];
+              }
+              next.lastResetMonthKey = currentMonth;
+            }
+
+            // crédito diário
+            const currentIndex = creditIndexAt(now, next.settings.creditHour);
+            if (currentIndex > next.lastCreditIndex){
+              const days = currentIndex - next.lastCreditIndex;
+              const value = days * Number(next.settings.dailyAllowance||0);
+              if (value>0){
+                const ts = currentIndex*dayMs + next.settings.creditHour*3600000;
+                next.transactions = [{
+                  id:uid(), type:"credit", amount:value,
+                  description: days>1
+                    ? `Crédito diário acumulado (${days}× ${fmtMoney(next.settings.dailyAllowance)})`
+                    : `Crédito diário (${fmtMoney(next.settings.dailyAllowance)})`,
+                  timestamp: ts
+                }, ...next.transactions];
+              }
+              next.lastCreditIndex = currentIndex;
+            }
+            return next;
+          });
+        },[]);
+
+        useEffect(()=>{ localStorage.setItem(LS_KEY, JSON.stringify(state)); }, [state]);
+
+        // ações
+        const addExpense = ({description, amount})=>{
+          const value = Number(String(amount).replace(",", "."));
+          if (!value || value<=0) return;
+          const t = {id:uid(), type:"debit", amount:value, description: description||"Gasto", timestamp: Date.now()};
+          setState(s=>({...s, transactions:[t, ...s.transactions]}));
+        };
+        const deleteTxn = (id)=> setState(s=>({...s, transactions: s.transactions.filter(t=>t.id!==id)}));
+        const applyManualCredit = (amount, reason="Crédito manual")=>{
+          const value = Number(String(amount).replace(",", "."));
+          if (!value || value<=0) return;
+          const t = {id:uid(), type:"credit", amount:value, description:reason, timestamp: Date.now()};
+          setState(s=>({...s, transactions:[t, ...s.transactions]}));
+        };
+        const updateSettings = (next)=> setState(s=>{
+          const newSettings = {...s.settings, ...next};
+          return {...s, settings:newSettings, lastCreditIndex: creditIndexAt(new Date(), newSettings.creditHour)};
+        });
+
+        // ui state
+        const [expenseDesc, setExpenseDesc] = useState("");
+        const [expenseValue, setExpenseValue] = useState("");
+        const [manualCredit, setManualCredit] = useState("");
+
+        const nextCreditAt = React.useMemo(()=>{
+          const now = new Date();
+          const resetToday = startOfDayWithHour(now, state.settings.creditHour);
+          return (now >= resetToday) ? new Date(resetToday.getTime()+dayMs) : resetToday;
+        }, [state.settings.creditHour]);
+
+        const nextMonthlyResetAt = React.useMemo(()=>{
+          if (!state.settings.resetMonthly) return null;
+          const now = new Date();
+          const nextMonth = new Date(now.getFullYear(), now.getMonth()+1, 1);
+          return startOfDayWithHour(nextMonth, state.settings.creditHour);
+        }, [state.settings.resetMonthly, state.settings.creditHour]);
+
+        return (
+          <div className="container">
+            <header style={{marginBottom:24}}>
+              <div className="title">Calculadora de Gastos do Cartão</div>
+              <div className="muted">Crédito diário automático com rollover. Reset mensal opcional. Tudo salvo no seu celular/navegador.</div>
+            </header>
+
+            <section className="grid grid-3" style={{marginBottom:24}}>
+              <div className="card">
+                <div className="muted">Saldo total</div>
+                <div className={`big ${balance<0? "red":"green"}`}>{fmtMoney(balance)}</div>
+              </div>
+
+              <div className="card">
+                <div className="muted">Crédito diário</div>
+                <div className="big">{fmtMoney(Number(state.settings.dailyAllowance||0))}</div>
+                <div className="muted">Próximo crédito: {nextCreditAt.toLocaleString()}</div>
+              </div>
+
+              <div className="card">
+                <div className="muted">Configuração de crédito</div>
+                <div className="row" style={{marginTop:8}}>
+                  <label>às</label>
+                  <input type="number" min="0" max="23" value={state.settings.creditHour}
+                    onChange={(e)=> updateSettings({creditHour: Math.min(23, Math.max(0, Number(e.target.value)))})}
+                    style={{width:64}}/>
+                  <span>h</span>
+                </div>
+                <div style={{marginTop:8, paddingTop:8, borderTop:"1px solid #eee"}}>
+                  <label className="row">
+                    <input type="checkbox" checked={state.settings.resetMonthly}
+                      onChange={(e)=> updateSettings({resetMonthly: e.target.checked})}/>
+                    Recomeçar do zero no 1º dia do mês
+                  </label>
+                  {state.settings.resetMonthly && (
+                    <div className="muted" style={{marginTop:4}}>
+                      Próximo reset mensal: {nextMonthlyResetAt?.toLocaleString?.() || "—"}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            <section className="grid grid-2" style={{marginBottom:24}}>
+              <div className="card">
+                <div style={{fontWeight:600, marginBottom:8}}>Adicionar gasto</div>
+                <div className="row" style={{flexWrap:"wrap"}}>
+                  <input placeholder="Descrição (ex.: almoço)" style={{flex:1, minWidth:160}}
+                    value={expenseDesc} onChange={(e)=> setExpenseDesc(e.target.value)}/>
+                  <input placeholder="Valor (ex.: 35,90)" inputMode="decimal" style={{width:140}}
+                    value={expenseValue} onChange={(e)=> setExpenseValue(e.target.value)}/>
+                  <button className="btn" onClick={()=>{
+                    addExpense({description: expenseDesc, amount: expenseValue});
+                    setExpenseDesc(""); setExpenseValue("");
+                  }}>Lançar</button>
+                </div>
+              </div>
+
+              <div className="card">
+                <div style={{fontWeight:600, marginBottom:8}}>Crédito diário</div>
+                <div className="row" style={{marginBottom:8}}>
+                  <span className="muted">Valor</span>
+                  <input type="number" inputMode="decimal" style={{width:120}}
+                    value={state.settings.dailyAllowance}
+                    onChange={(e)=> updateSettings({ dailyAllowance: Number(e.target.value||0) })}/>
+                </div>
+                <div style={{borderTop:"1px solid #eee", paddingTop:12}}>
+                  <div style={{fontWeight:600, fontSize:14, marginBottom:6}}>Crédito manual</div>
+                  <div className="row">
+                    <input placeholder="Valor" style={{flex:1}} value={manualCredit}
+                      onChange={(e)=> setManualCredit(e.target.value)}/>
+                    <button className="btn btn-sec" onClick={()=>{
+                      applyManualCredit(manualCredit);
+                      setManualCredit("");
+                    }}>Creditar</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="card">
+              <div className="between" style={{paddingBottom:12, borderBottom:"1px solid #eee"}}>
+                <div style={{fontWeight:600}}>Histórico</div>
+                <span className="muted">{state.transactions.length} lançamentos</span>
+              </div>
+
+              {state.transactions.length===0 ? (
+                <div className="muted" style={{padding:16}}>Sem lançamentos ainda. Adicione um gasto para começar.</div>
+              ) : (
+                <ul>
+                  {state.transactions.map(t=>(
+                    <li key={t.id}>
+                      <div style={{flex:1}}>
+                        <div className="muted">{fmtDT(t.timestamp)}</div>
+                        <div style={{fontWeight:600}}>{t.description}</div>
+                      </div>
+                      <div style={{fontWeight:700}} className={t.type==="debit"?"red":"green"}>
+                        {t.type==="debit"?"-":"+"}{fmtMoney(t.amount)}
+                      </div>
+                      <button title="Apagar" className="muted" style="background:none;border:none;cursor:pointer"
+                        onClick={()=> deleteTxn(t.id)}>Apagar</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <footer className="muted" style={{marginTop:16}}>
+              Os dados ficam apenas neste navegador (localStorage). Chave: <code>{LS_KEY}</code>.
+            </footer>
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+    </script>
+  </body>
+</html>
